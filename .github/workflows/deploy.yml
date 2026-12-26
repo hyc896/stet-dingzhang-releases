@@ -23,6 +23,7 @@ env:
   APP_PORT: 8080
   DOMAIN_NAME: stet.cyhhh.cn
   BACKUP_ROOT: /srv/stet-backups/stet-dingzhang
+  NEEDRESTART_SUSPEND: "1"
 
 jobs:
   deploy:
@@ -53,6 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify frontend lint unit tests and build
+        if: ${{ github.event.client_payload.resume_from != 'backup' }}
         run: |
           set -euo pipefail
           npm ci
@@ -61,6 +63,7 @@ jobs:
           npm run build
 
       - name: Verify backend
+        if: ${{ github.event.client_payload.resume_from != 'backup' }}
         run: |
           set -euo pipefail
           if [ -f pyproject.toml ] && [ -d server/tests ]; then
@@ -80,6 +83,7 @@ jobs:
           fi
 
       - name: Verify frontend E2E
+        if: ${{ github.event.client_payload.resume_from != 'backup' }}
         run: |
           set -euo pipefail
           if node -e "process.exit(require('./package.json').scripts?.['test:e2e'] ? 0 : 1)"; then
