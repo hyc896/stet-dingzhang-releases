@@ -24,6 +24,7 @@ env:
   DOMAIN_NAME: stet.cyhhh.cn
   BACKUP_ROOT: /srv/stet-backups/stet-dingzhang
   NEEDRESTART_SUSPEND: "1"
+  STET_REUSE_LATEST_BACKUP: ${{ github.event.client_payload.resume_from == 'backup' && 'true' || 'false' }}
 
 jobs:
   deploy:
