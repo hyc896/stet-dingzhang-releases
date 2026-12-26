@@ -17,17 +17,25 @@ concurrency:
   group: deploy-stet-dingzhang
   cancel-in-progress: false
 
+env:
+  APP_NAME: stet-dingzhang
+  APP_DIR: /srv/apps/stet-dingzhang
+  APP_PORT: 8080
+  DOMAIN_NAME: stet.cyhhh.cn
+  BACKUP_ROOT: /srv/stet-backups/stet-dingzhang
+
 jobs:
   deploy:
     runs-on: [self-hosted, Linux, X64, stet-dingzhang]
     permissions:
       contents: read
-    timeout-minutes: 25
+    timeout-minutes: 60
 
     steps:
       - name: Resolve inputs
         id: inputs
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
             echo "ref=${{ github.event.client_payload.ref }}" >> "$GITHUB_OUTPUT"
             echo "repo=${{ github.event.client_payload.repo }}" >> "$GITHUB_OUTPUT"
@@ -44,43 +52,231 @@ jobs:
           token: ${{ secrets.GH_RELEASE_REPO_TOKEN }}
           persist-credentials: false
 
-      - name: Verify application
+      - name: Verify frontend
         run: |
+          set -euo pipefail
           npm ci
           npm run lint
           npm run test
           npm run build
+          if node -e "process.exit(require('./package.json').scripts?.['test:e2e'] ? 0 : 1)"; then
+            npx playwright install chromium
+            npm run test:e2e
+          fi
+
+      - name: Verify backend
+        run: |
+          set -euo pipefail
+          if [ -f pyproject.toml ] && [ -d server/tests ]; then
+            if ! command -v uv >/dev/null 2>&1; then
+              python3 -m pip install --user uv==0.7.8
+              export PATH="$HOME/.local/bin:$PATH"
+            fi
+            uv sync --dev --frozen
+            uv run ruff check server
+            uv run mypy server/app
+            uv run pytest server/tests
+          fi
+
+      - name: Backup current STET production
+        if: ${{ hashFiles('deploy/scripts/backup_phase1.sh') != '' }}
+        run: |
+          set -euo pipefail
+          sudo -n true
+          sudo env APP_NAME="$APP_NAME" APP_DIR="$APP_DIR" BACKUP_ROOT="$BACKUP_ROOT" \
+            bash deploy/scripts/backup_phase1.sh
 
       - name: Sync source to deploy dir
         run: |
-          mkdir -p /srv/apps/stet-dingzhang
-          rsync -a --delete --exclude='.git' --exclude='node_modules' --exclude='_work' \
-            ./ /srv/apps/stet-dingzhang/
+          set -euo pipefail
+          sudo mkdir -p "$APP_DIR"
+          sudo chown "$(id -u):$(id -g)" "$APP_DIR"
+          rsync -a --delete --exclude='.git' --exclude='.env' --exclude='node_modules' \
+            --exclude='.venv' --exclude='private-files/' --exclude='test-private-files/' \
+            --exclude='stet-development.db' --exclude='_work' ./ "$APP_DIR/"
 
-      - name: Build and deploy
+      - name: Build and deploy STET services
+
         run: |
-          set -e
-          cd /srv/apps/stet-dingzhang
-          printf 'NODE_ENV=production\n' > .env
+          set -euo pipefail
+          cd "$APP_DIR"
+          umask 077
+          if [ -f .env ]; then
+            sudo chown "$(id -u):$(id -g)" .env
+          fi
+          touch .env
           chmod 600 .env
-          docker compose -f docker-compose.yml build
-          docker compose -f docker-compose.yml up -d --remove-orphans
-          docker image prune -f
-
-      - name: Health check
-        run: |
-          echo "Waiting for containers to start..."
-          sleep 10
-          for i in 1 2 3 4 5; do
-            STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/ || true)
-            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 400 ]; then
-              echo "Health check passed (HTTP $STATUS)"
-              exit 0
+          secret_dir="$(mktemp -d)"
+          trap 'rm -rf "$secret_dir"' EXIT
+          for key in SESSION_SECRET POSTGRES_PASSWORD; do
+            sed -n "s/^${key}=//p" .env | tail -n 1 > "$secret_dir/$key"
+            if [ ! -s "$secret_dir/$key" ]; then
+              openssl rand -hex 32 > "$secret_dir/$key"
             fi
-            echo "Attempt $i: HTTP $STATUS, retrying in 5s..."
-            sleep 5
           done
-          echo "Health check failed after 5 attempts"
-          docker ps --filter name=stet-dingzhang
-          docker logs stet-dingzhang --tail 50 2>/dev/null || true
-          exit 1
+          : > .env
+          cat > .env << 'ENVEOF'
+          NODE_ENV=production
+          APP_ENV=production
+          PUBLIC_APP_ORIGIN=https://stet.cyhhh.cn
+          FILE_MAX_MB=100
+          AI_PROVIDER=disabled
+          MCP_ENABLED=false
+          MCP_FASTMCP_VERIFIED=false
+          MCP_LOOPBACK_VERIFIED=false
+          MCP_PUBLIC_INTERNAL_404_VERIFIED=false
+          OFFSITE_BACKUP_ENABLED=false
+          RENDER_CONCURRENCY=1
+          OCR_ENABLED=true
+          ENVEOF
+          sed -i 's/^ *//' .env
+          for key in SESSION_SECRET POSTGRES_PASSWORD; do
+            printf '%s=' "$key" >> .env
+            cat "$secret_dir/$key" >> .env
+          done
+          postgres_password="$(cat "$secret_dir/POSTGRES_PASSWORD")"
+          printf 'DATABASE_URL=postgresql+psycopg://stet:%s@db:5432/stet\n' "$postgres_password" >> .env
+          unset postgres_password
+          chmod 600 .env
+
+          export COMPOSE_PROJECT_NAME="$APP_NAME"
+          if [ -f deploy/compose.prod.yml ]; then
+            export COMPOSE_FILES=(-f docker-compose.yml -f deploy/compose.prod.yml)
+          else
+            export COMPOSE_FILES=(-f docker-compose.yml)
+          fi
+          if [ -f deploy/scripts/validate-production-config.py ]; then
+            python3 deploy/scripts/validate-production-config.py
+          fi
+          docker compose "${COMPOSE_FILES[@]}" config --quiet
+          docker compose "${COMPOSE_FILES[@]}" build
+          if [ -f "$BACKUP_ROOT/latest-backup-path" ] || sudo test -f "$BACKUP_ROOT/latest-backup-path"; then
+            backup_dir="$(sudo cat "$BACKUP_ROOT/latest-backup-path")"
+            if sudo test -f "$backup_dir/app/docker-compose.yml" && \
+              sudo grep -q "container_name: ${APP_NAME}" "$backup_dir/app/docker-compose.yml"; then
+              sudo bash -c 'cd "$1" && docker compose -p "$2" -f docker-compose.yml down --remove-orphans' \
+                _ "$backup_dir/app" "$APP_NAME"
+            fi
+          fi
+          docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
+
+      - name: Configure independent STET HTTPS
+        if: ${{ hashFiles('deploy/scripts/configure-production-nginx.sh') != '' }}
+        run: |
+          set -euo pipefail
+          sudo env APP_NAME="$APP_NAME" APP_DIR="$APP_DIR" APP_PORT="$APP_PORT" \
+            DOMAIN_NAME="$DOMAIN_NAME" BACKUP_ROOT="$BACKUP_ROOT" \
+            bash "$APP_DIR/deploy/scripts/configure-production-nginx.sh"
+
+      - name: Real JSON health and HTTPS acceptance
+        run: |
+          set -euo pipefail
+          if [ "true" = "true" ]; then
+            base_url="https://${DOMAIN_NAME}"
+          else
+            base_url="http://127.0.0.1:${APP_PORT}"
+          fi
+          health_path="api/health/live"
+          for attempt in $(seq 1 30); do
+            if response="$(curl -fsS --max-time 10 "${base_url}/${health_path}")"; then
+              if [ -n "$health_path" ]; then
+                printf '%s' "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["data"]["status"] == "ok"'
+              else
+                printf '%s' "$response" >/dev/null
+              fi
+              break
+            fi
+            if [ "$attempt" = 30 ]; then
+              if [ -f "$APP_DIR/deploy/compose.prod.yml" ]; then
+                docker compose -p "$APP_NAME" -f "$APP_DIR/docker-compose.yml" -f "$APP_DIR/deploy/compose.prod.yml" ps -a || true
+              else
+                docker compose -p "$APP_NAME" -f "$APP_DIR/docker-compose.yml" ps -a || true
+              fi
+              exit 1
+            fi
+            sleep 10
+          done
+          if [ "true" = "true" ]; then
+            redirect="$(curl -sS -o /dev/null -w '%{http_code}' "http://${DOMAIN_NAME}/")"
+            [ "$redirect" = 301 ] || [ "$redirect" = 308 ]
+            curl -fsS --max-time 20 "https://${DOMAIN_NAME}/" >/dev/null
+            openssl s_client -connect "${DOMAIN_NAME}:443" -servername "${DOMAIN_NAME}" </dev/null 2>/dev/null \
+              | openssl x509 -noout -subject -issuer -dates -fingerprint -sha256
+          fi
+
+      - name: Bootstrap first production administrator privately
+        if: ${{ hashFiles('deploy/scripts/production_smoke.py') != '' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          export COMPOSE_PROJECT_NAME="$APP_NAME"
+          compose=(docker compose -f docker-compose.yml -f deploy/compose.prod.yml)
+          "${compose[@]}" exec -T db pg_isready -U stet -d stet
+          user_count="$("${compose[@]}" exec -T db psql -U stet -d stet -tAc 'SELECT count(*) FROM users')"
+          credential_dir="$BACKUP_ROOT/private"
+          credential_file="$credential_dir/admin.json"
+          sudo install -d -m 700 "$credential_dir"
+          if [ "$user_count" = 0 ]; then
+            admin_email="admin@${DOMAIN_NAME}"
+            admin_password="$(openssl rand -base64 36 | tr -d '\n')"
+            "${compose[@]}" exec -T -e STET_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
+              api uv run --no-sync python -m app.cli bootstrap-admin --email "$admin_email"
+            sudo env ADMIN_EMAIL="$admin_email" ADMIN_PASSWORD="$admin_password" \
+              CREDENTIAL_FILE="$credential_file" python3 - <<'PY'
+          import json, os
+          path = os.environ["CREDENTIAL_FILE"]
+          flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+          with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as handle:
+              json.dump({"email": os.environ["ADMIN_EMAIL"], "password": os.environ["ADMIN_PASSWORD"], "bootstrap": True}, handle)
+              handle.write("\n")
+          PY
+            unset admin_password
+          fi
+          sudo test -f "$credential_file"
+          sudo chmod 600 "$credential_file"
+          echo "Administrator credential file is root-only; its password is not logged."
+
+      - name: Production DOCX worker private-download and layout-export acceptance
+        if: ${{ hashFiles('deploy/scripts/production_smoke.py') != '' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          mkdir -p reports
+          sudo env STET_SMOKE_BASE_URL="https://${DOMAIN_NAME}" \
+            STET_SMOKE_ORIGIN="https://${DOMAIN_NAME}" \
+            STET_ADMIN_CREDENTIAL_FILE="$BACKUP_ROOT/private/admin.json" \
+            STET_SMOKE_REPORT="$BACKUP_ROOT/private/production-smoke.json" \
+            PATH="$PATH" PYTHONPATH="$APP_DIR/server" \
+            "$(command -v uv)" run --frozen python deploy/scripts/production_smoke.py
+
+      - name: Production SPA mobile and locale acceptance
+        if: ${{ hashFiles('tests/e2e/workspace.spec.ts') != '' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          npm ci
+          npx playwright install chromium
+          PLAYWRIGHT_BASE_URL="https://${DOMAIN_NAME}" npm run test:e2e -- tests/e2e/workspace.spec.ts
+
+      - name: Production isolation and image evidence
+        if: ${{ hashFiles('deploy/scripts/capture_verification.py') != '' }}
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          if ss -tln | grep -Eq ':8001[[:space:]]'; then
+            echo "Port 8001 must not be listening while MCP is disabled." >&2
+            exit 1
+          fi
+          docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml \
+            exec -T api uv run --no-sync python -c 'import os; from app.config import get_settings; s=get_settings(); assert not s.mcp_enabled; assert os.getenv("AI_PROVIDER") == "disabled"; assert os.getenv("OFFSITE_BACKUP_ENABLED") == "false"; print("MCP_ENABLED=false AI_PROVIDER=disabled OFFSITE_BACKUP_ENABLED=false")'
+          report_dir="$BACKUP_ROOT/reports/${{ steps.inputs.outputs.ref }}"
+          sudo install -d -m 700 "$report_dir"
+          site_args=()
+          for file in /etc/nginx/nginx.conf /etc/nginx/sites-available/*; do
+            [ -f "$file" ] && site_args+=(--site-config "$file")
+          done
+          sudo env COMPOSE_PROJECT_NAME="$APP_NAME" STET_PRODUCTION_EVIDENCE_CONFIRM="$APP_NAME" \
+            STET_SOURCE_COMMIT="${{ steps.inputs.outputs.ref }}" STET_WEB_PORT="$APP_PORT" \
+            PATH="$PATH" PYTHONPATH="$APP_DIR/server" "$(command -v uv)" run --frozen python \
+            deploy/scripts/capture_verification.py --output "$report_dir/final-report.json" "${site_args[@]}"
+          docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml ps -a --no-trunc
