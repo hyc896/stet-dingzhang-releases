@@ -102,7 +102,7 @@ jobs:
         if: ${{ hashFiles('deploy/scripts/backup_phase1.sh') != '' }}
         run: |
           set -euo pipefail
-          sudo -n /bin/bash "$GITHUB_WORKSPACE/deploy/scripts/backup_phase1.sh"
+          sudo -n /bin/bash "$GITHUB_WORKSPACE/deploy/scripts/backup_phase1.sh" --reuse-latest
 
       - name: Sync source to deploy dir
         run: |
