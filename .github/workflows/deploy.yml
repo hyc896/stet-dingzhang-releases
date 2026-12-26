@@ -52,17 +52,13 @@ jobs:
           token: ${{ secrets.GH_RELEASE_REPO_TOKEN }}
           persist-credentials: false
 
-      - name: Verify frontend
+      - name: Verify frontend lint unit tests and build
         run: |
           set -euo pipefail
           npm ci
           npm run lint
           npm run test
           npm run build
-          if node -e "process.exit(require('./package.json').scripts?.['test:e2e'] ? 0 : 1)"; then
-            npx playwright install chromium
-            npm run test:e2e
-          fi
 
       - name: Verify backend
         run: |
@@ -76,6 +72,16 @@ jobs:
             uv run ruff check server
             uv run mypy server/app
             uv run pytest server/tests
+          fi
+
+      - name: Verify frontend E2E
+        run: |
+          set -euo pipefail
+          if node -e "process.exit(require('./package.json').scripts?.['test:e2e'] ? 0 : 1)"; then
+            sudo -n true
+            npx playwright install-deps chromium
+            npx playwright install chromium
+            npm run test:e2e
           fi
 
       - name: Backup current STET production
@@ -240,22 +246,19 @@ jobs:
         if: ${{ hashFiles('deploy/scripts/production_smoke.py') != '' }}
         run: |
           set -euo pipefail
-          cd "$APP_DIR"
-          mkdir -p reports
+          cd "$GITHUB_WORKSPACE"
           sudo env STET_SMOKE_BASE_URL="https://${DOMAIN_NAME}" \
             STET_SMOKE_ORIGIN="https://${DOMAIN_NAME}" \
             STET_ADMIN_CREDENTIAL_FILE="$BACKUP_ROOT/private/admin.json" \
             STET_SMOKE_REPORT="$BACKUP_ROOT/private/production-smoke.json" \
-            PATH="$PATH" PYTHONPATH="$APP_DIR/server" \
+            PATH="$PATH" PYTHONPATH="$GITHUB_WORKSPACE/server" \
             "$(command -v uv)" run --frozen python deploy/scripts/production_smoke.py
 
       - name: Production SPA mobile and locale acceptance
         if: ${{ hashFiles('tests/e2e/workspace.spec.ts') != '' }}
         run: |
           set -euo pipefail
-          cd "$APP_DIR"
-          npm ci
-          npx playwright install chromium
+          cd "$GITHUB_WORKSPACE"
           PLAYWRIGHT_BASE_URL="https://${DOMAIN_NAME}" npm run test:e2e -- tests/e2e/workspace.spec.ts
 
       - name: Production isolation and image evidence
@@ -277,6 +280,7 @@ jobs:
           done
           sudo env COMPOSE_PROJECT_NAME="$APP_NAME" STET_PRODUCTION_EVIDENCE_CONFIRM="$APP_NAME" \
             STET_SOURCE_COMMIT="${{ steps.inputs.outputs.ref }}" STET_WEB_PORT="$APP_PORT" \
-            PATH="$PATH" PYTHONPATH="$APP_DIR/server" "$(command -v uv)" run --frozen python \
+            PATH="$PATH" PYTHONPATH="$APP_DIR/server" \
+            "$(command -v uv)" run --project "$GITHUB_WORKSPACE" --frozen python \
             deploy/scripts/capture_verification.py --output "$report_dir/final-report.json" "${site_args[@]}"
           docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml ps -a --no-trunc
