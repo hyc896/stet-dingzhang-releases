@@ -64,9 +64,10 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f pyproject.toml ] && [ -d server/tests ]; then
+            export PATH="$HOME/.local/bin:$PATH"
             if ! command -v uv >/dev/null 2>&1; then
-              python3 -m pip install --user uv==0.7.8
-              export PATH="$HOME/.local/bin:$PATH"
+              export UV_INSTALL_DIR="$HOME/.local/bin"
+              curl -LsSf https://astral.sh/uv/0.7.8/install.sh | sh
             fi
             uv sync --dev --frozen
             uv run ruff check server
@@ -82,6 +83,10 @@ jobs:
             npx playwright install-deps chromium
             npx playwright install chromium
             npm run test:e2e
+          fi
+          npm cache clean --force
+          if command -v uv >/dev/null 2>&1; then
+            uv cache clean
           fi
 
       - name: Backup current STET production
