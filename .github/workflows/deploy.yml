@@ -83,8 +83,6 @@ jobs:
         run: |
           set -euo pipefail
           if node -e "process.exit(require('./package.json').scripts?.['test:e2e'] ? 0 : 1)"; then
-            sudo -n true
-            npx playwright install-deps chromium
             npx playwright install chromium
             npm run test:e2e
           fi
@@ -97,15 +95,12 @@ jobs:
         if: ${{ hashFiles('deploy/scripts/backup_phase1.sh') != '' }}
         run: |
           set -euo pipefail
-          sudo -n true
-          sudo env APP_NAME="$APP_NAME" APP_DIR="$APP_DIR" BACKUP_ROOT="$BACKUP_ROOT" \
-            bash deploy/scripts/backup_phase1.sh
+          sudo -n /bin/bash "$GITHUB_WORKSPACE/deploy/scripts/backup_phase1.sh"
 
       - name: Sync source to deploy dir
         run: |
           set -euo pipefail
-          sudo mkdir -p "$APP_DIR"
-          sudo chown "$(id -u):$(id -g)" "$APP_DIR"
+          mkdir -p "$APP_DIR"
           rsync -a --delete --exclude='.git' --exclude='.env' --exclude='node_modules' \
             --exclude='.venv' --exclude='private-files/' --exclude='test-private-files/' \
             --exclude='stet-development.db' --exclude='_work' ./ "$APP_DIR/"
@@ -116,9 +111,6 @@ jobs:
           set -euo pipefail
           cd "$APP_DIR"
           umask 077
-          if [ -f .env ]; then
-            sudo chown "$(id -u):$(id -g)" .env
-          fi
           touch .env
           chmod 600 .env
           secret_dir="$(mktemp -d)"
@@ -165,23 +157,14 @@ jobs:
           fi
           docker compose "${COMPOSE_FILES[@]}" config --quiet
           docker compose "${COMPOSE_FILES[@]}" build
-          if [ -f "$BACKUP_ROOT/latest-backup-path" ] || sudo test -f "$BACKUP_ROOT/latest-backup-path"; then
-            backup_dir="$(sudo cat "$BACKUP_ROOT/latest-backup-path")"
-            if sudo test -f "$backup_dir/app/docker-compose.yml" && \
-              sudo grep -q "container_name: ${APP_NAME}" "$backup_dir/app/docker-compose.yml"; then
-              sudo bash -c 'cd "$1" && docker compose -p "$2" -f docker-compose.yml down --remove-orphans' \
-                _ "$backup_dir/app" "$APP_NAME"
-            fi
-          fi
+          sudo -n /bin/bash "$APP_DIR/deploy/scripts/stop_phase1.sh"
           docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
 
       - name: Configure independent STET HTTPS
         if: ${{ hashFiles('deploy/scripts/configure-production-nginx.sh') != '' }}
         run: |
           set -euo pipefail
-          sudo env APP_NAME="$APP_NAME" APP_DIR="$APP_DIR" APP_PORT="$APP_PORT" \
-            DOMAIN_NAME="$DOMAIN_NAME" BACKUP_ROOT="$BACKUP_ROOT" \
-            bash "$APP_DIR/deploy/scripts/configure-production-nginx.sh"
+          sudo -n /bin/bash "$APP_DIR/deploy/scripts/configure-production-nginx.sh"
 
       - name: Real JSON health and HTTPS acceptance
         run: |
@@ -220,48 +203,16 @@ jobs:
           fi
 
       - name: Bootstrap first production administrator privately
-        if: ${{ hashFiles('deploy/scripts/production_smoke.py') != '' }}
+        if: ${{ hashFiles('deploy/scripts/bootstrap_admin.sh') != '' }}
         run: |
           set -euo pipefail
-          cd "$APP_DIR"
-          export COMPOSE_PROJECT_NAME="$APP_NAME"
-          compose=(docker compose -f docker-compose.yml -f deploy/compose.prod.yml)
-          "${compose[@]}" exec -T db pg_isready -U stet -d stet
-          user_count="$("${compose[@]}" exec -T db psql -U stet -d stet -tAc 'SELECT count(*) FROM users')"
-          credential_dir="$BACKUP_ROOT/private"
-          credential_file="$credential_dir/admin.json"
-          sudo install -d -m 700 "$credential_dir"
-          if [ "$user_count" = 0 ]; then
-            admin_email="admin@${DOMAIN_NAME}"
-            admin_password="$(openssl rand -base64 36 | tr -d '\n')"
-            "${compose[@]}" exec -T -e STET_BOOTSTRAP_ADMIN_PASSWORD="$admin_password" \
-              api uv run --no-sync python -m app.cli bootstrap-admin --email "$admin_email"
-            sudo env ADMIN_EMAIL="$admin_email" ADMIN_PASSWORD="$admin_password" \
-              CREDENTIAL_FILE="$credential_file" python3 - <<'PY'
-          import json, os
-          path = os.environ["CREDENTIAL_FILE"]
-          flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-          with os.fdopen(os.open(path, flags, 0o600), "w", encoding="utf-8") as handle:
-              json.dump({"email": os.environ["ADMIN_EMAIL"], "password": os.environ["ADMIN_PASSWORD"], "bootstrap": True}, handle)
-              handle.write("\n")
-          PY
-            unset admin_password
-          fi
-          sudo test -f "$credential_file"
-          sudo chmod 600 "$credential_file"
-          echo "Administrator credential file is root-only; its password is not logged."
+          sudo -n /bin/bash "$APP_DIR/deploy/scripts/bootstrap_admin.sh"
 
       - name: Production DOCX worker private-download and layout-export acceptance
-        if: ${{ hashFiles('deploy/scripts/production_smoke.py') != '' }}
+        if: ${{ hashFiles('deploy/scripts/run-production-smoke.sh') != '' }}
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
-          sudo env STET_SMOKE_BASE_URL="https://${DOMAIN_NAME}" \
-            STET_SMOKE_ORIGIN="https://${DOMAIN_NAME}" \
-            STET_ADMIN_CREDENTIAL_FILE="$BACKUP_ROOT/private/admin.json" \
-            STET_SMOKE_REPORT="$BACKUP_ROOT/private/production-smoke.json" \
-            PATH="$PATH" PYTHONPATH="$GITHUB_WORKSPACE/server" \
-            "$(command -v uv)" run --no-sync python deploy/scripts/production_smoke.py
+          sudo -n /bin/bash "$APP_DIR/deploy/scripts/run-production-smoke.sh"
 
       - name: Production SPA mobile and locale acceptance
         if: ${{ hashFiles('tests/e2e/workspace.spec.ts') != '' }}
@@ -271,25 +222,8 @@ jobs:
           PLAYWRIGHT_BASE_URL="https://${DOMAIN_NAME}" npm run test:e2e -- tests/e2e/workspace.spec.ts
 
       - name: Production isolation and image evidence
-        if: ${{ hashFiles('deploy/scripts/capture_verification.py') != '' }}
+        if: ${{ hashFiles('deploy/scripts/capture-production-evidence.sh') != '' }}
         run: |
           set -euo pipefail
-          cd "$APP_DIR"
-          if ss -tln | grep -Eq ':8001[[:space:]]'; then
-            echo "Port 8001 must not be listening while MCP is disabled." >&2
-            exit 1
-          fi
-          docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml \
-            exec -T api uv run --no-sync python -c 'import os; from app.config import get_settings; s=get_settings(); assert not s.mcp_enabled; assert os.getenv("AI_PROVIDER") == "disabled"; assert os.getenv("OFFSITE_BACKUP_ENABLED") == "false"; print("MCP_ENABLED=false AI_PROVIDER=disabled OFFSITE_BACKUP_ENABLED=false")'
-          report_dir="$BACKUP_ROOT/reports/${{ steps.inputs.outputs.ref }}"
-          sudo install -d -m 700 "$report_dir"
-          site_args=()
-          for file in /etc/nginx/nginx.conf /etc/nginx/sites-available/*; do
-            [ -f "$file" ] && site_args+=(--site-config "$file")
-          done
-          sudo env COMPOSE_PROJECT_NAME="$APP_NAME" STET_PRODUCTION_EVIDENCE_CONFIRM="$APP_NAME" \
-            STET_SOURCE_COMMIT="${{ steps.inputs.outputs.ref }}" STET_WEB_PORT="$APP_PORT" \
-            PATH="$PATH" PYTHONPATH="$APP_DIR/server" \
-            "$(command -v uv)" run --project "$GITHUB_WORKSPACE" --no-sync python \
-            deploy/scripts/capture_verification.py --output "$report_dir/final-report.json" "${site_args[@]}"
-          docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml ps -a --no-trunc
+          sudo -n /bin/bash "$APP_DIR/deploy/scripts/capture-production-evidence.sh" \
+            "${{ steps.inputs.outputs.ref }}"
