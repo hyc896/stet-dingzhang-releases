@@ -71,10 +71,12 @@ jobs:
               export UV_INSTALL_DIR="$HOME/.local/bin"
               curl -LsSf https://astral.sh/uv/0.7.8/install.sh | sh
             fi
-            uv sync --dev --frozen
-            uv run ruff check server
-            uv run mypy server/app
-            uv run pytest server/tests
+            uv venv
+            uv export --frozen --no-emit-project --format requirements-txt -o /tmp/stet-requirements.txt
+            uv pip install --python .venv/bin/python --index-url "$UV_INDEX_URL" -r /tmp/stet-requirements.txt
+            uv run --no-sync ruff check server
+            uv run --no-sync mypy server/app
+            uv run --no-sync pytest server/tests
           fi
 
       - name: Verify frontend E2E
@@ -259,7 +261,7 @@ jobs:
             STET_ADMIN_CREDENTIAL_FILE="$BACKUP_ROOT/private/admin.json" \
             STET_SMOKE_REPORT="$BACKUP_ROOT/private/production-smoke.json" \
             PATH="$PATH" PYTHONPATH="$GITHUB_WORKSPACE/server" \
-            "$(command -v uv)" run --frozen python deploy/scripts/production_smoke.py
+            "$(command -v uv)" run --no-sync python deploy/scripts/production_smoke.py
 
       - name: Production SPA mobile and locale acceptance
         if: ${{ hashFiles('tests/e2e/workspace.spec.ts') != '' }}
@@ -288,6 +290,6 @@ jobs:
           sudo env COMPOSE_PROJECT_NAME="$APP_NAME" STET_PRODUCTION_EVIDENCE_CONFIRM="$APP_NAME" \
             STET_SOURCE_COMMIT="${{ steps.inputs.outputs.ref }}" STET_WEB_PORT="$APP_PORT" \
             PATH="$PATH" PYTHONPATH="$APP_DIR/server" \
-            "$(command -v uv)" run --project "$GITHUB_WORKSPACE" --frozen python \
+            "$(command -v uv)" run --project "$GITHUB_WORKSPACE" --no-sync python \
             deploy/scripts/capture_verification.py --output "$report_dir/final-report.json" "${site_args[@]}"
           docker compose -p "$APP_NAME" -f docker-compose.yml -f deploy/compose.prod.yml ps -a --no-trunc
