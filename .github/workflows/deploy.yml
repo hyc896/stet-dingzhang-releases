@@ -223,6 +223,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
+          npm ci
+          npx playwright install chromium
           PLAYWRIGHT_BASE_URL="https://${DOMAIN_NAME}" npm run test:e2e -- tests/e2e/workspace.spec.ts
 
       - name: Production isolation and image evidence
