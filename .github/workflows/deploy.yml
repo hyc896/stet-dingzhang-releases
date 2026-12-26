@@ -65,6 +65,8 @@ jobs:
           set -euo pipefail
           if [ -f pyproject.toml ] && [ -d server/tests ]; then
             export PATH="$HOME/.local/bin:$PATH"
+            export UV_INDEX_URL="${UV_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
+            export PIP_INDEX_URL="${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
             if ! command -v uv >/dev/null 2>&1; then
               export UV_INSTALL_DIR="$HOME/.local/bin"
               curl -LsSf https://astral.sh/uv/0.7.8/install.sh | sh
