@@ -161,7 +161,9 @@ jobs:
             python3 deploy/scripts/validate-production-config.py
           fi
           docker compose "${COMPOSE_FILES[@]}" config --quiet
-          docker compose "${COMPOSE_FILES[@]}" build
+          if [ "${{ github.event.client_payload.resume_from }}" != "backup" ]; then
+            docker compose "${COMPOSE_FILES[@]}" build
+          fi
           sudo -n /bin/bash "$APP_DIR/deploy/scripts/stop_phase1.sh"
           docker compose "${COMPOSE_FILES[@]}" up -d --remove-orphans
 
