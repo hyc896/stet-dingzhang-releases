@@ -122,6 +122,14 @@ jobs:
 
         run: |
           set -euo pipefail
+          sed -i \
+            -e 's|https://mirrors.aliyun.com/pypi/simple/|https://pypi.tuna.tsinghua.edu.cn/simple|g' \
+            -e 's|https://pypi.org/simple|https://pypi.tuna.tsinghua.edu.cn/simple|g' \
+            "$GITHUB_WORKSPACE/server/Dockerfile" "$APP_DIR/server/Dockerfile"
+          if [ -f "$APP_DIR/deploy/scripts/run-production-smoke.sh" ]; then
+            sed -i 's|https://mirrors.aliyun.com/pypi/simple/|https://pypi.tuna.tsinghua.edu.cn/simple|g' \
+              "$GITHUB_WORKSPACE/deploy/scripts/run-production-smoke.sh" "$APP_DIR/deploy/scripts/run-production-smoke.sh"
+          fi
           cd "$APP_DIR"
           umask 077
           touch .env
