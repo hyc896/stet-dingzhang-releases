@@ -25,6 +25,9 @@ env:
   BACKUP_ROOT: /srv/stet-backups/stet-dingzhang
   NEEDRESTART_SUSPEND: "1"
   STET_REUSE_LATEST_BACKUP: "true"
+  PLAYWRIGHT_DOWNLOAD_HOST: https://cdn.npmmirror.com/binaries/chrome-for-testing
+  STET_REQUIRED_CHROMIUM_ARGS: "--disable-dev-shm-usage --disable-gpu"
+  UV_HTTP_TIMEOUT: "300"
 
 jobs:
   deploy:
@@ -58,6 +61,7 @@ jobs:
         if: ${{ github.event.client_payload.resume_from != 'backup' }}
         run: |
           set -euo pipefail
+          node -e 'const fs = require("fs"); const config = fs.readFileSync("playwright.config.ts", "utf8"); for (const arg of process.env.STET_REQUIRED_CHROMIUM_ARGS.split(" ")) { if (!config.includes(`args: [`) || !config.includes(`'${arg}'`)) throw new Error(`Missing Chromium launch argument: ${arg}`); }'
           npm ci
           npm run lint
           npm run test
