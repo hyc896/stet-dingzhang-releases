@@ -61,7 +61,7 @@ jobs:
         if: ${{ github.event.client_payload.resume_from != 'backup' }}
         run: |
           set -euo pipefail
-          node -e 'const fs = require("fs"); const config = fs.readFileSync("playwright.config.ts", "utf8"); for (const arg of process.env.STET_REQUIRED_CHROMIUM_ARGS.split(" ")) { if (!config.includes(`args: [`) || !config.includes(`'${arg}'`)) throw new Error(`Missing Chromium launch argument: ${arg}`); }'
+          node -e 'const fs = require("fs"); const config = fs.readFileSync("playwright.config.ts", "utf8"); for (const arg of process.env.STET_REQUIRED_CHROMIUM_ARGS.split(" ")) { if (!config.includes(`args: [`) || !config.includes(arg)) throw new Error(`Missing Chromium launch argument: ${arg}`); }'
           npm ci
           npm run lint
           npm run test
