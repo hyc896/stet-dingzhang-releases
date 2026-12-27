@@ -25,13 +25,14 @@ env:
   BACKUP_ROOT: /srv/stet-backups/stet-dingzhang
   NEEDRESTART_SUSPEND: "1"
   STET_REUSE_LATEST_BACKUP: "true"
+  STET_SOURCE_COMMIT: ${{ steps.inputs.outputs.ref }}
 
 jobs:
   deploy:
     runs-on: [self-hosted, Linux, X64, stet-dingzhang]
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 180
 
     steps:
       - name: Resolve inputs
